@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { eq, sql } from 'drizzle-orm';
@@ -13,7 +13,7 @@ const createBody = z.object({
   unit: nonEmpty,
 });
 
-const receiptBody = z.object({
+const movementBody = z.object({
   quantity: z.number().int().positive(),
   note: z.string().trim().min(1).nullish(),
 });
@@ -113,43 +113,76 @@ export function productsRouter(db: Db) {
     res.json({ ...product, stock: stockOf(product.id) });
   });
 
-  router.post('/products/:id/receipts', (req, res) => {
-    const parsed = receiptBody.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json(validationError(parsed.error));
-      return;
-    }
-    const id = Number(req.params.id);
-    const exists =
-      Number.isInteger(id) &&
-      db
-        .select({ id: products.id })
-        .from(products)
-        .where(eq(products.id, id))
-        .get();
-    if (!exists) {
-      res.status(404).json({ error: 'Product not found' });
-      return;
-    }
-    const [movement] = db
-      .insert(movements)
-      .values({
-        productId: id,
-        type: 'receipt',
-        quantity: parsed.data.quantity,
-        note: parsed.data.note ?? null,
-        userId: req.user!.id,
-      })
-      .returning({
-        id: movements.id,
-        type: movements.type,
-        quantity: movements.quantity,
-        note: movements.note,
-        createdAt: movements.createdAt,
-      })
-      .all();
-    res.status(201).json({ ...movement, employee: req.user!.email });
-  });
+  // Receipts and Write-offs share validation, lookup and response shape.
+  // A Write-off checks Stock and inserts in one immediate transaction, so it
+  // takes the write lock before reading and Stock can never go negative.
+  const recordMovement =
+    (type: 'receipt' | 'write_off'): RequestHandler =>
+    (req, res) => {
+      const parsed = movementBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json(validationError(parsed.error));
+        return;
+      }
+      const id = Number(req.params.id);
+      const { quantity, note } = parsed.data;
+
+      const result = db.transaction(
+        (tx) => {
+          const exists =
+            Number.isInteger(id) &&
+            tx
+              .select({ id: products.id })
+              .from(products)
+              .where(eq(products.id, id))
+              .get();
+          if (!exists) return { status: 404 as const };
+          if (type === 'write_off') {
+            const available =
+              tx
+                .select({ stock: stockSql })
+                .from(movements)
+                .where(eq(movements.productId, id))
+                .get()?.stock ?? 0;
+            if (quantity > available) {
+              return { status: 409 as const, available };
+            }
+          }
+          const [movement] = tx
+            .insert(movements)
+            .values({
+              productId: id,
+              type,
+              quantity,
+              note: note ?? null,
+              userId: req.user!.id,
+            })
+            .returning({
+              id: movements.id,
+              type: movements.type,
+              quantity: movements.quantity,
+              note: movements.note,
+              createdAt: movements.createdAt,
+            })
+            .all();
+          return { status: 201 as const, movement };
+        },
+        { behavior: 'immediate' },
+      );
+
+      if (result.status === 404) {
+        res.status(404).json({ error: 'Product not found' });
+      } else if (result.status === 409) {
+        res.status(409).json({
+          error: `Insufficient Stock: ${result.available} available`,
+        });
+      } else {
+        res.status(201).json({ ...result.movement, employee: req.user!.email });
+      }
+    };
+
+  router.post('/products/:id/receipts', recordMovement('receipt'));
+  router.post('/products/:id/write-offs', recordMovement('write_off'));
 
   return router;
 }

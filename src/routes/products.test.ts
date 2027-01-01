@@ -267,3 +267,128 @@ describe('POST /products/:id/receipts', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('POST /products/:id/write-offs', () => {
+  async function receive(
+    app: Parameters<typeof request>[0],
+    cookie: string[],
+    id: number,
+    quantity: number,
+  ) {
+    await request(app)
+      .post(`/products/${id}/receipts`)
+      .set('Cookie', cookie)
+      .send({ quantity });
+  }
+
+  async function stockOf(app: Parameters<typeof request>[0], cookie: string[]) {
+    const list = await request(app).get('/products').set('Cookie', cookie);
+    return list.body[0].stock as number;
+  }
+
+  it('records a Write-off and returns the Movement', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    await receive(app, cookie, id, 10);
+    const before = Date.now();
+    const res = await request(app)
+      .post(`/products/${id}/write-offs`)
+      .set('Cookie', cookie)
+      .send({ quantity: 4, note: 'damaged' });
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({
+      id: expect.any(Number),
+      type: 'write_off',
+      quantity: 4,
+      note: 'damaged',
+      createdAt: expect.any(String),
+      employee: 'anna@example.com',
+    });
+    expect(Date.parse(res.body.createdAt)).toBeGreaterThanOrEqual(before);
+    expect(await stockOf(app, cookie)).toBe(6);
+  });
+
+  it('accepts a missing note', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    await receive(app, cookie, id, 1);
+    const res = await request(app)
+      .post(`/products/${id}/write-offs`)
+      .set('Cookie', cookie)
+      .send({ quantity: 1 });
+    expect(res.status).toBe(201);
+    expect(res.body.note).toBeNull();
+  });
+
+  it('allows a Write-off equal to the Stock, leaving 0', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    await receive(app, cookie, id, 5);
+    const res = await request(app)
+      .post(`/products/${id}/write-offs`)
+      .set('Cookie', cookie)
+      .send({ quantity: 5 });
+    expect(res.status).toBe(201);
+    expect(await stockOf(app, cookie)).toBe(0);
+  });
+
+  it('responds 409 with the available Stock when exceeding it', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    await receive(app, cookie, id, 5);
+    const res = await request(app)
+      .post(`/products/${id}/write-offs`)
+      .set('Cookie', cookie)
+      .send({ quantity: 6 });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('5');
+    expect(await stockOf(app, cookie)).toBe(5);
+  });
+
+  it('lets only one of two parallel Write-offs succeed', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    await receive(app, cookie, id, 5);
+    const results = await Promise.all(
+      [0, 1].map(() =>
+        request(app)
+          .post(`/products/${id}/write-offs`)
+          .set('Cookie', cookie)
+          .send({ quantity: 3 }),
+      ),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await stockOf(app, cookie)).toBe(2);
+  });
+
+  it.each([[0], [-1], [1.5], ['5'], [null], [undefined]])(
+    'responds 400 for quantity %j',
+    async (quantity) => {
+      const { app, cookie } = await setup();
+      const id = await createProduct(app, cookie);
+      await receive(app, cookie, id, 5);
+      const res = await request(app)
+        .post(`/products/${id}/write-offs`)
+        .set('Cookie', cookie)
+        .send({ quantity });
+      expect(res.status).toBe(400);
+    },
+  );
+
+  it('responds 404 for an unknown Product id', async () => {
+    const { app, cookie } = await setup();
+    const res = await request(app)
+      .post('/products/999/write-offs')
+      .set('Cookie', cookie)
+      .send({ quantity: 1 });
+    expect(res.status).toBe(404);
+  });
+
+  it('responds 401 without a Session', async () => {
+    const { app } = await setup();
+    const res = await request(app)
+      .post('/products/1/write-offs')
+      .send({ quantity: 1 });
+    expect(res.status).toBe(401);
+  });
+});
