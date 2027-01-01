@@ -14,3 +14,13 @@
 - Повідомлення англійською у форматі Conventional Commits (`feat:`, `fix:`, `test:`, `refactor:`, `docs:`, `chore:`).
 - У комітах тікета вказуй його номер і назву, наприклад `feat(01-register): add user registration endpoint`.
 - У GitHub Issues посилайся на номер issue, наприклад `Closes #12`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues (`gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
