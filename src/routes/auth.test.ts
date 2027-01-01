@@ -237,6 +237,128 @@ describe('POST /auth/login', () => {
   });
 });
 
+async function login(
+  app: ReturnType<typeof setup>,
+  email = 'anna@example.com',
+) {
+  const res = await request(app)
+    .post('/auth/login')
+    .send({ email, password: 'correct-horse' });
+  return String(res.headers['set-cookie']?.[0]).split(';')[0];
+}
+
+describe('POST /auth/logout', () => {
+  it('responds 401 without a cookie', async () => {
+    const app = setup();
+
+    const res = await request(app).post('/auth/logout');
+
+    expect(res.status).toBe(401);
+  });
+
+  it('responds 204, deletes that Session row and clears the cookie', async () => {
+    const { app, db } = setupWithDb();
+    await register(app);
+    const cookie = await login(app);
+    expect(db.select().from(sessions).all()).toHaveLength(1);
+
+    const res = await request(app).post('/auth/logout').set('Cookie', cookie);
+
+    expect(res.status).toBe(204);
+    expect(db.select().from(sessions).all()).toHaveLength(0);
+    const cleared = String(res.headers['set-cookie']?.[0]);
+    expect(cleared).toMatch(/^session=;/);
+    expect(cleared).toMatch(/Expires=Thu, 01 Jan 1970/);
+    expect(cleared).toContain('Path=/');
+  });
+
+  it.each([
+    ['an unknown token', 'session=not-a-real-token'],
+    ['an empty token', 'session='],
+    ['a malformed cookie header', 'garbage;;=='],
+    ['only other cookies', 'theme=dark'],
+  ])('responds 401 for %s', async (_name, cookie) => {
+    const app = setup();
+
+    const res = await request(app).post('/auth/logout').set('Cookie', cookie);
+
+    expect(res.status).toBe(401);
+  });
+
+  it('responds 401 when repeated with the same cookie', async () => {
+    const app = setup();
+    await register(app);
+    const cookie = await login(app);
+
+    const first = await request(app).post('/auth/logout').set('Cookie', cookie);
+    const second = await request(app)
+      .post('/auth/logout')
+      .set('Cookie', cookie);
+
+    expect(first.status).toBe(204);
+    expect(second.status).toBe(401);
+  });
+
+  it('ends only the current Session, not another of the same Employee', async () => {
+    const { app, db } = setupWithDb();
+    await register(app);
+    const first = await login(app);
+    const second = await login(app);
+
+    await request(app).post('/auth/logout').set('Cookie', first);
+
+    expect(db.select().from(sessions).all()).toHaveLength(1);
+    const res = await request(app).post('/auth/logout').set('Cookie', second);
+    expect(res.status).toBe(204);
+  });
+});
+
+describe('requireAuth', () => {
+  it('responds 401 to an expired Session and deletes its row', async () => {
+    const { app, db } = setupWithDb();
+    await register(app);
+    const cookie = await login(app);
+    db.update(sessions)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .run();
+
+    const res = await request(app).post('/auth/logout').set('Cookie', cookie);
+
+    expect(res.status).toBe(401);
+    expect(db.select().from(sessions).all()).toHaveLength(0);
+  });
+
+  it('protects a route mounted after the public ones, and exposes the Employee on req.user', async () => {
+    const app = setup();
+    app.get('/throwaway', (req, res) => {
+      res.json({ email: req.user?.email });
+    });
+    await register(app);
+    const cookie = await login(app);
+
+    const anonymous = await request(app).get('/throwaway');
+    const authed = await request(app).get('/throwaway').set('Cookie', cookie);
+
+    expect(anonymous.status).toBe(401);
+    expect(authed.status).toBe(200);
+    expect(authed.body).toEqual({ email: 'anna@example.com' });
+  });
+
+  it('keeps register and login reachable without a cookie', async () => {
+    const app = setup();
+
+    const registered = await request(app)
+      .post('/auth/register')
+      .send({ email: 'anna@example.com', password: 'correct-horse' });
+    const loggedIn = await request(app)
+      .post('/auth/login')
+      .send({ email: 'anna@example.com', password: 'correct-horse' });
+
+    expect(registered.status).toBe(201);
+    expect(loggedIn.status).toBe(200);
+  });
+});
+
 describe('GET /health', () => {
   it('stays public after auth routes are added', async () => {
     const app = setup();

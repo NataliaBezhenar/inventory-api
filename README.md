@@ -2,7 +2,7 @@
 
 Inventory API for a small shop. Stack: TypeScript, Express, Drizzle ORM, SQLite (file).
 
-Currently: project skeleton, `GET /health` and Employee registration. Login, sessions and default-deny authentication follow.
+Currently: project skeleton, `GET /health`, Employee registration, login and logout with database-backed Sessions. Every endpoint requires an authenticated Employee by default; only `GET /health`, registration and login are public.
 
 ## Requirements
 
@@ -27,12 +27,16 @@ curl -i http://localhost:3000/health
 
 ## Endpoints
 
-| Endpoint              | Auth   | Description                                                                                                                                                                  |
-| --------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`         | public | Liveness check                                                                                                                                                               |
-| `POST /auth/register` | public | Body `{ email, password }` (password 8-128 chars; email trimmed and lowercased). `201 {id, email}`, `400` invalid input, `409` email taken. Does not log in or set a cookie. |
+Authentication is default-deny: `requireAuth` is mounted after the public routers, so any route added after them needs a valid `session` cookie and otherwise responds `401`.
 
-Known limitations: registration is open to anyone, and there is no rate limiting, lockout, email confirmation, password reset or roles (see `docs/adr/0001-database-sessions-over-jwt.md`).
+| Endpoint              | Auth           | Description                                                                                                                                                                  |
+| --------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`         | public         | Liveness check                                                                                                                                                               |
+| `POST /auth/register` | public         | Body `{ email, password }` (password 8-128 chars; email trimmed and lowercased). `201 {id, email}`, `400` invalid input, `409` email taken. Does not log in or set a cookie. |
+| `POST /auth/login`    | public         | Body `{ email, password }`. `200 {id, email}` and sets an `HttpOnly` `session` cookie valid for 7 days; `400` invalid input; `401` wrong credentials.                        |
+| `POST /auth/logout`   | session cookie | Ends only the current Session. `204` and clears the cookie; `401` without a valid Session.                                                                                   |
+
+Known limitations: registration is open to anyone, and there is no rate limiting or lockout, email confirmation, password reset or roles (see `docs/adr/0001-database-sessions-over-jwt.md`).
 
 ## Configuration
 
@@ -67,5 +71,7 @@ src/
   db/
     client.ts     SQLite + Drizzle connection
     migrations/   generated migrations, applied on startup
+  middleware/     requireAuth (default-deny authentication)
+  session.ts      session cookie name, TTL, token hashing
   routes/         Express routers
 ```

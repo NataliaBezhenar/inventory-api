@@ -1,12 +1,16 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import argon2 from 'argon2';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { sessions, users } from '../db/schema.js';
-
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+import {
+  SESSION_COOKIE,
+  SESSION_TTL_MS,
+  sessionCookieOptions,
+  sha256,
+} from '../session.js';
 
 const normalisedEmail = z.string().trim().toLowerCase();
 
@@ -23,10 +27,6 @@ const loginBody = z.object({
 // Verified against when the email is unknown, so both failure paths cost
 // about the same time.
 const dummyHash = argon2.hash('dummy-password-for-timing');
-
-function sha256(value: string) {
-  return createHash('sha256').update(value).digest('hex');
-}
 
 function validationMessage(error: z.ZodError) {
   return error.issues
@@ -88,14 +88,24 @@ export function authRouter(db: Db) {
       })
       .run();
 
-    res.cookie('session', token, {
-      httpOnly: true,
-      sameSite: 'strict',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
+    res.cookie(SESSION_COOKIE, token, {
+      ...sessionCookieOptions(),
       maxAge: SESSION_TTL_MS,
     });
     res.status(200).json({ id: user.id, email: user.email });
+  });
+
+  return router;
+}
+
+// Mounted after requireAuth: every route here needs an authenticated Employee.
+export function protectedAuthRouter(db: Db) {
+  const router = Router();
+
+  router.post('/auth/logout', (req, res) => {
+    db.delete(sessions).where(eq(sessions.id, req.sessionId!)).run();
+    res.clearCookie(SESSION_COOKIE, sessionCookieOptions());
+    res.status(204).end();
   });
 
   return router;
