@@ -20,3 +20,13 @@ export const sessions = sqliteTable('sessions', {
     .$defaultFn(() => new Date()),
   expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
 });
+
+export const products = sqliteTable('products', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  sku: text('sku').notNull().unique(),
+  unit: text('unit').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
