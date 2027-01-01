@@ -1,8 +1,8 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
-import { eq, sql } from 'drizzle-orm';
-import { movements, products } from '../db/schema.js';
+import { desc, eq, sql } from 'drizzle-orm';
+import { movements, products, users } from '../db/schema.js';
 
 const nonEmpty = z.string().trim().min(1);
 
@@ -19,6 +19,11 @@ const movementBody = z.object({
 });
 
 // strict(): SKU and Unit never change, so unknown keys are rejected.
+const pageQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
 const renameBody = z.strictObject({ name: nonEmpty });
 
 const stockSql = sql<number>`coalesce(sum(case ${movements.type} when 'receipt' then ${movements.quantity} else -${movements.quantity} end), 0)`;
@@ -180,6 +185,43 @@ export function productsRouter(db: Db) {
         res.status(201).json({ ...result.movement, employee: req.user!.email });
       }
     };
+
+  router.get('/products/:id/movements', (req, res) => {
+    const parsed = pageQuery.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json(validationError(parsed.error));
+      return;
+    }
+    const id = Number(req.params.id);
+    const exists =
+      Number.isInteger(id) &&
+      db
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.id, id))
+        .get();
+    if (!exists) {
+      res.status(404).json({ error: 'Product not found' });
+      return;
+    }
+    const rows = db
+      .select({
+        id: movements.id,
+        type: movements.type,
+        quantity: movements.quantity,
+        note: movements.note,
+        createdAt: movements.createdAt,
+        employee: users.email,
+      })
+      .from(movements)
+      .innerJoin(users, eq(users.id, movements.userId))
+      .where(eq(movements.productId, id))
+      .orderBy(desc(movements.id))
+      .limit(parsed.data.limit)
+      .offset(parsed.data.offset)
+      .all();
+    res.json(rows);
+  });
 
   router.post('/products/:id/receipts', recordMovement('receipt'));
   router.post('/products/:id/write-offs', recordMovement('write_off'));

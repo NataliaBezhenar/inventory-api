@@ -392,3 +392,124 @@ describe('POST /products/:id/write-offs', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('GET /products/:id/movements', () => {
+  async function movement(
+    app: Parameters<typeof request>[0],
+    cookie: string[],
+    id: number,
+    path: 'receipts' | 'write-offs',
+    quantity: number,
+    note?: string,
+  ) {
+    await request(app)
+      .post(`/products/${id}/${path}`)
+      .set('Cookie', cookie)
+      .send({ quantity, note });
+  }
+
+  it('returns Receipts and Write-offs newest first with the Employee email', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    await movement(app, cookie, id, 'receipts', 10, 'invoice 1');
+    await movement(app, cookie, id, 'write-offs', 4);
+    const res = await request(app)
+      .get(`/products/${id}/movements`)
+      .set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([
+      {
+        id: expect.any(Number),
+        type: 'write_off',
+        quantity: 4,
+        note: null,
+        createdAt: expect.any(String),
+        employee: 'anna@example.com',
+      },
+      {
+        id: expect.any(Number),
+        type: 'receipt',
+        quantity: 10,
+        note: 'invoice 1',
+        createdAt: expect.any(String),
+        employee: 'anna@example.com',
+      },
+    ]);
+  });
+
+  it('contains only Movements of that Product', async () => {
+    const { app, cookie } = await setup();
+    const a = await createProduct(app, cookie);
+    const b = (
+      await request(app)
+        .post('/products')
+        .set('Cookie', cookie)
+        .send({ name: 'Nut', sku: 'NUT-1', unit: 'pcs' })
+    ).body.id as number;
+    await movement(app, cookie, a, 'receipts', 1);
+    await movement(app, cookie, b, 'receipts', 2);
+    const res = await request(app)
+      .get(`/products/${a}/movements`)
+      .set('Cookie', cookie);
+    expect(res.body.map((m: { quantity: number }) => m.quantity)).toEqual([1]);
+  });
+
+  it('paginates with limit and offset', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    for (const q of [1, 2, 3]) await movement(app, cookie, id, 'receipts', q);
+    const res = await request(app)
+      .get(`/products/${id}/movements?limit=1&offset=1`)
+      .set('Cookie', cookie);
+    expect(res.body.map((m: { quantity: number }) => m.quantity)).toEqual([2]);
+  });
+
+  it('defaults the limit to 50', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    for (let i = 0; i < 51; i++) await movement(app, cookie, id, 'receipts', 1);
+    const res = await request(app)
+      .get(`/products/${id}/movements`)
+      .set('Cookie', cookie);
+    expect(res.body).toHaveLength(50);
+  });
+
+  it.each([
+    'limit=0',
+    'limit=201',
+    'limit=abc',
+    'limit=1.5',
+    'offset=-1',
+    'offset=x',
+  ])('responds 400 for %s', async (query) => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const res = await request(app)
+      .get(`/products/${id}/movements?${query}`)
+      .set('Cookie', cookie);
+    expect(res.status).toBe(400);
+  });
+
+  it('accepts the maximum limit of 200', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const res = await request(app)
+      .get(`/products/${id}/movements?limit=200`)
+      .set('Cookie', cookie);
+    expect(res.status).toBe(200);
+  });
+
+  it('responds 404 for an unknown Product id', async () => {
+    const { app, cookie } = await setup();
+    const res = await request(app)
+      .get('/products/999/movements')
+      .set('Cookie', cookie);
+    expect(res.status).toBe(404);
+  });
+
+  it('responds 401 without a Session', async () => {
+    const { app } = await setup();
+    const res = await request(app).get('/products/1/movements');
+    expect(res.status).toBe(401);
+  });
+});
