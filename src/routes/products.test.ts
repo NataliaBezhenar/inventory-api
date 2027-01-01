@@ -98,3 +98,172 @@ describe('GET /products', () => {
     expect((await request(app).get('/products')).status).toBe(401);
   });
 });
+
+async function createProduct(
+  app: Parameters<typeof request>[0],
+  cookie: string[],
+) {
+  const res = await request(app)
+    .post('/products')
+    .set('Cookie', cookie)
+    .send({ name: 'Bolt', sku: 'A', unit: 'pcs' });
+  return res.body.id as number;
+}
+
+describe('PATCH /products/:id', () => {
+  it('renames the Product and GET /products shows the new name', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const res = await request(app)
+      .patch(`/products/${id}`)
+      .set('Cookie', cookie)
+      .send({ name: ' Screw ' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      id,
+      name: 'Screw',
+      sku: 'A',
+      unit: 'pcs',
+      stock: 0,
+    });
+    const list = await request(app).get('/products').set('Cookie', cookie);
+    expect(list.body[0].name).toBe('Screw');
+  });
+
+  it.each([[{ name: '' }], [{ name: '  ' }], [{}], [{ name: 5 }]])(
+    'responds 400 for invalid body %j',
+    async (body) => {
+      const { app, cookie } = await setup();
+      const id = await createProduct(app, cookie);
+      const res = await request(app)
+        .patch(`/products/${id}`)
+        .set('Cookie', cookie)
+        .send(body);
+      expect(res.status).toBe(400);
+    },
+  );
+
+  it('responds 404 for an unknown Product id', async () => {
+    const { app, cookie } = await setup();
+    const res = await request(app)
+      .patch('/products/999')
+      .set('Cookie', cookie)
+      .send({ name: 'X' });
+    expect(res.status).toBe(404);
+  });
+
+  it('does not accept SKU or Unit changes', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const res = await request(app)
+      .patch(`/products/${id}`)
+      .set('Cookie', cookie)
+      .send({ name: 'Screw', sku: 'Z', unit: 'kg' });
+    expect(res.status).toBe(400);
+    const list = await request(app).get('/products').set('Cookie', cookie);
+    expect(list.body[0]).toMatchObject({ name: 'Bolt', sku: 'A', unit: 'pcs' });
+  });
+
+  it('responds 401 without a Session', async () => {
+    const { app } = await setup();
+    const res = await request(app).patch('/products/1').send({ name: 'X' });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('POST /products/:id/receipts', () => {
+  it('records a Receipt and returns the Movement', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const before = Date.now();
+    const res = await request(app)
+      .post(`/products/${id}/receipts`)
+      .set('Cookie', cookie)
+      .send({ quantity: 5, note: 'delivery' });
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({
+      id: expect.any(Number),
+      type: 'receipt',
+      quantity: 5,
+      note: 'delivery',
+      createdAt: expect.any(String),
+      employee: 'anna@example.com',
+    });
+    expect(Date.parse(res.body.createdAt)).toBeGreaterThanOrEqual(before);
+  });
+
+  it('accepts a missing note', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const res = await request(app)
+      .post(`/products/${id}/receipts`)
+      .set('Cookie', cookie)
+      .send({ quantity: 1 });
+    expect(res.status).toBe(201);
+    expect(res.body.note).toBeNull();
+  });
+
+  it('increases Stock in GET /products and in PATCH responses', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const other = await request(app)
+      .post('/products')
+      .set('Cookie', cookie)
+      .send({ name: 'Nut', sku: 'B', unit: 'pcs' });
+    for (const quantity of [5, 3]) {
+      await request(app)
+        .post(`/products/${id}/receipts`)
+        .set('Cookie', cookie)
+        .send({ quantity });
+    }
+    const list = await request(app).get('/products').set('Cookie', cookie);
+    expect(list.body.map((p: { stock: number }) => p.stock)).toEqual([8, 0]);
+    const renamed = await request(app)
+      .patch(`/products/${id}`)
+      .set('Cookie', cookie)
+      .send({ name: 'Screw' });
+    expect(renamed.body.stock).toBe(8);
+    expect(other.body.stock).toBe(0);
+  });
+
+  it.each([[0], [-1], [1.5], ['5'], [null], [undefined]])(
+    'responds 400 for quantity %j',
+    async (quantity) => {
+      const { app, cookie } = await setup();
+      const id = await createProduct(app, cookie);
+      const res = await request(app)
+        .post(`/products/${id}/receipts`)
+        .set('Cookie', cookie)
+        .send({ quantity });
+      expect(res.status).toBe(400);
+    },
+  );
+
+  it('ignores an employee supplied in the body', async () => {
+    const { app, cookie } = await setup();
+    const id = await createProduct(app, cookie);
+    const res = await request(app)
+      .post(`/products/${id}/receipts`)
+      .set('Cookie', cookie)
+      .send({ quantity: 1, employee: 'evil@example.com', userId: 99 });
+    expect(res.status).toBe(201);
+    expect(res.body.employee).toBe('anna@example.com');
+  });
+
+  it('responds 404 for an unknown Product id', async () => {
+    const { app, cookie } = await setup();
+    const res = await request(app)
+      .post('/products/999/receipts')
+      .set('Cookie', cookie)
+      .send({ quantity: 1 });
+    expect(res.status).toBe(404);
+  });
+
+  it('responds 401 without a Session', async () => {
+    const { app } = await setup();
+    const res = await request(app)
+      .post('/products/1/receipts')
+      .send({ quantity: 1 });
+    expect(res.status).toBe(401);
+  });
+});
