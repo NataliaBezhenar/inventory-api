@@ -2,7 +2,7 @@
 
 Inventory API for a small shop. Stack: TypeScript, Express, Drizzle ORM, SQLite (file).
 
-This is the project skeleton: structure, database wiring, tests and `GET /health`. There are no business tables or endpoints yet.
+Currently: project skeleton, `GET /health` and Employee registration. Login, sessions and default-deny authentication follow.
 
 ## Requirements
 
@@ -24,6 +24,15 @@ curl -i http://localhost:3000/health
 ```
 
 `200 {"status":"ok"}` means the server and database are up. `503 {"status":"error"}` means the database is unreachable.
+
+## Endpoints
+
+| Endpoint              | Auth   | Description                                                                                                                                                                  |
+| --------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`         | public | Liveness check                                                                                                                                                               |
+| `POST /auth/register` | public | Body `{ email, password }` (password 8-128 chars; email trimmed and lowercased). `201 {id, email}`, `400` invalid input, `409` email taken. Does not log in or set a cookie. |
+
+Known limitations: registration is open to anyone, and there is no rate limiting, lockout, email confirmation, password reset or roles (see `docs/adr/0001-database-sessions-over-jwt.md`).
 
 ## Configuration
 
@@ -57,6 +66,6 @@ src/
   config.ts       environment configuration
   db/
     client.ts     SQLite + Drizzle connection
-    migrations/   generated migrations (empty for now)
+    migrations/   generated migrations, applied on startup
   routes/         Express routers
 ```
